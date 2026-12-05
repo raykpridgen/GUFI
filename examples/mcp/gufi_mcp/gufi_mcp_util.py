@@ -1,3 +1,65 @@
+# This file is part of GUFI, which is part of MarFS, which is released
+# under the BSD license.
+#
+#
+# Copyright (c) 2017, Los Alamos National Security (LANS), LLC
+# All rights reserved.
+#
+# Redistribution and use in source and binary forms, with or without modification,
+# are permitted provided that the following conditions are met:
+#
+# 1. Redistributions of source code must retain the above copyright notice, this
+# list of conditions and the following disclaimer.
+#
+# 2. Redistributions in binary form must reproduce the above copyright notice,
+# this list of conditions and the following disclaimer in the documentation and/or
+# other materials provided with the distribution.
+#
+# 3. Neither the name of the copyright holder nor the names of its contributors
+# may be used to endorse or promote products derived from this software without
+# specific prior written permission.
+#
+# THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
+# ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+# WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED.
+# IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT,
+# INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING,
+# BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+# DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF
+# LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE
+# OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF
+# ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+#
+#
+# From Los Alamos National Security, LLC:
+# LA-CC-15-039
+#
+# Copyright (c) 2017, Los Alamos National Security, LLC All rights reserved.
+# Copyright 2017. Los Alamos National Security, LLC. This software was produced
+# under U.S. Government contract DE-AC52-06NA25396 for Los Alamos National
+# Laboratory (LANL), which is operated by Los Alamos National Security, LLC for
+# the U.S. Department of Energy. The U.S. Government has rights to use,
+# reproduce, and distribute this software.  NEITHER THE GOVERNMENT NOR LOS
+# ALAMOS NATIONAL SECURITY, LLC MAKES ANY WARRANTY, EXPRESS OR IMPLIED, OR
+# ASSUMES ANY LIABILITY FOR THE USE OF THIS SOFTWARE.  If software is
+# modified to produce derivative works, such modified software should be
+# clearly marked, so as not to confuse it with the version available from
+# LANL.
+#
+# THIS SOFTWARE IS PROVIDED BY LOS ALAMOS NATIONAL SECURITY, LLC AND CONTRIBUTORS
+# "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO,
+# THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+# ARE DISCLAIMED. IN NO EVENT SHALL LOS ALAMOS NATIONAL SECURITY, LLC OR
+# CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
+# EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT
+# OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+# INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+# CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING
+# IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY
+# OF SUCH DAMAGE.
+
+
+
 """Setup, schema description, and the aggregate query pipeline for the GUFI MCP server.
 
 Every function that can fail for a reason the agent should see raises
@@ -10,10 +72,8 @@ import logging
 import os
 import re
 import shlex
-import shutil
 import signal
 import sqlite3
-import subprocess
 import threading
 import time
 from contextlib import contextmanager
@@ -24,11 +84,9 @@ from typing import Any, Iterator, Optional
 import sqlglot
 from dotenv import load_dotenv
 from mcp.server.mcpserver.exceptions import ToolError
-from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, create_model, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator, model_validator
 from sqlglot import exp
 from sqlglot.errors import SqlglotError
-
-from gufi_ablation import CONFIG, FULL  # noqa: F401  (read as util.CONFIG at call time so tests can swap it)
 
 logger = logging.getLogger(__name__)
 
@@ -161,38 +219,6 @@ def _where() -> str:
     return f"on the remote host ({REMOTE_CMD} {' '.join(REMOTE_ARGS)})" if REMOTE_CMD else "on this host"
 
 
-def _run_command(argv: list[str], what: str) -> str:
-    try:
-        proc = subprocess.run(argv, capture_output=True, text=True, stdin=subprocess.DEVNULL,
-                              timeout=TOOL_TIMEOUT, check=False)
-    except subprocess.TimeoutExpired as e:
-        raise GufiError(f"{what} timed out after {TOOL_TIMEOUT} seconds") from e
-    except OSError as e:
-        raise GufiError(f"{what} could not be started: {e}") from e
-    if proc.returncode != 0:
-        raise GufiError(f"{what} exited with status {proc.returncode} {_where()}: "
-                        f"{proc.stderr.strip() or 'no error output'}")
-    return proc.stdout.strip()
-
-
-def gufi_query_path() -> str:
-    """Absolute path of the gufi_query binary that gufi_vt runs, on this host or the remote host."""
-    if REMOTE_CMD:
-        location = _run_command([REMOTE_CMD, *REMOTE_ARGS, "command -v gufi_query"], "command -v gufi_query")
-    else:
-        location = shutil.which("gufi_query") or ""
-    if not location:
-        raise GufiError(f"gufi_query was not found on PATH {_where()}")
-    return location
-
-
-def gufi_query_version() -> str:
-    """Output of gufi_query --version, on this host or the remote host."""
-    if REMOTE_CMD:
-        return _run_command([REMOTE_CMD, *REMOTE_ARGS, "gufi_query --version"], "gufi_query --version")
-    return _run_command([gufi_query_path(), "--version"], "gufi_query --version")
-
-
 #
 # Index and schema helpers
 #
@@ -201,7 +227,6 @@ def gufi_query_version() -> str:
 # attaches each directory's db.db as schema "tree".
 
 _REMOTE_SAFE_NAME = re.compile(r"[A-Za-z0-9._+-]+")
-_CACHES: list = []
 
 
 def _ttl_cache(func):
@@ -221,14 +246,7 @@ def _ttl_cache(func):
             entries[args] = (now, value)
         return value
 
-    wrapper.cache_clear = entries.clear
-    _CACHES.append(wrapper)
     return wrapper
-
-
-def clear_caches() -> None:
-    for cached in _CACHES:
-        cached.cache_clear()
 
 
 def _introspect(root: str, shape: str, sql: str, min_level: int = 0, max_level: int = 0) -> list[list[Any]]:
@@ -325,17 +343,11 @@ def describe_schema_object(name: str) -> dict[str, dict[str, str]]:
     objects = list_schema_objects()
     if name not in objects:
         raise GufiError(f"Unknown table or view {name!r}. Call gufi_schemas with 'all' for valid names")
-    rows = [row for row in table_columns(name) if row[0].lower() not in hidden_columns()]
-    if CONFIG.schema == "naive":
-        paths = {column: {"type": "TEXT"} for column in path_columns(name.lower())}
-        return {**paths, **{column: {"type": col_type} for column, col_type in rows}}
+    rows = [row for row in table_columns(name) if row[0].lower() not in HIDDEN_COLUMNS]
     paths = {column: {"type": "TEXT", "hint": hint} for column, hint in path_columns(name.lower()).items()}
     described = {**paths, **load_schema_hints(name, rows)}
-    if CONFIG.path == "rpath":
-        for column, info in described.items():
-            info["hint"] = RPATH_COLUMN_HINTS.get(column.lower(), _rpath_hint_text(info["hint"]))
     for column, info in described.items():
-        tags = functions_for_column(column) if CONFIG.functions else []
+        tags = functions_for_column(column)
         if tags:
             hint = info["hint"].rstrip()
             if hint and not hint.endswith("."):
@@ -345,13 +357,21 @@ def describe_schema_object(name: str) -> dict[str, dict[str, str]]:
 
 
 @lru_cache(maxsize=1)
+def _schema_file() -> dict[str, Any]:
+    """Parsed SCHEMAFILE: "tables", "path_columns" and "functions" sections."""
+    try:
+        with open(SCHEMAFILE, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError) as e:
+        raise GufiError(f"Could not load schema file {SCHEMAFILE}: {e}") from e
+
+
+@lru_cache(maxsize=1)
 def get_static_schema() -> dict[str, dict[str, Any]]:
     """Table definitions and column hints from SCHEMAFILE, keyed by lowercase table name."""
-    try:
-        with open(SCHEMAFILE, "r") as f:
-            tables = json.load(f)["tables"]
-    except (OSError, ValueError, KeyError) as e:
-        raise GufiError(f"Could not load schema file {SCHEMAFILE}: {e}") from e
+    tables = _schema_file().get("tables")
+    if not isinstance(tables, dict):
+        raise GufiError(f"Could not load schema file {SCHEMAFILE}: no 'tables' section")
     return {
         name.lower(): {"columns": {col.lower(): info for col, info in table.get("columns", {}).items()}}
         for name, table in tables.items()
@@ -363,7 +383,7 @@ def schema_columns(table: str) -> set[str]:
     schema = get_static_schema()
     if table not in schema:
         raise GufiError(f"Table {table!r} is not described in the schema file")
-    return (set(schema[table]["columns"]) - hidden_columns()) | set(path_columns(table))
+    return (set(schema[table]["columns"]) - HIDDEN_COLUMNS) | set(path_columns(table))
 
 
 #
@@ -382,31 +402,9 @@ DIRECTORY_PATH_TABLES = frozenset({"vrsummary", "vrsummarylong"})
 PATH_TABLES_TEXT = "vrpentries (path, dirpath) and vrsummary (path)"
 PATH_FORM = "the index name followed by the path inside the index"
 
-# Ablation path mode "rpath": no synthetic path columns; the agent builds paths itself
-# with GUFI's own functions, which only work in per-directory SQL.
-RPATH_HIDDEN_COLUMNS = frozenset({"srollsubdirs"})
-RPATH_USAGE = ("Build full paths in per_directory_sql with rpath(sname, sroll) for a directory or "
-               "rpath(sname, sroll, name) for a file or link in it; they return the absolute path in the index")
-RPATH_COLUMN_HINTS = {
-    "sname": f"Name of the summary row this row belongs to; an input to rpath(). {RPATH_USAGE}.",
-    "sroll": f"Rollup bookkeeping; an input to rpath(). {RPATH_USAGE}.",
-}
-
-
-def hidden_columns() -> frozenset[str]:
-    """Columns agents may not see or reference in the current path mode."""
-    return RPATH_HIDDEN_COLUMNS if CONFIG.path == "rpath" else HIDDEN_COLUMNS
-
-
-def _rpath_hint_text(hint: str) -> str:
-    """Rewrite hints that point at the synthetic path column for rpath mode."""
-    return re.sub(r"\(use path( on vrsummary)?\)", "(build the full path with rpath())", hint)
-
 
 def path_columns(table: str) -> dict[str, str]:
-    """{column: hint} of the path columns the server adds to table (none in rpath mode)."""
-    if CONFIG.path == "rpath":
-        return {}
+    """{column: hint} of the path columns the server adds to table."""
     if table in ENTRY_PATH_TABLES:
         columns = {
             "path": f"Full path of the file or link, e.g. myindex/dir/file.txt: {PATH_FORM}.",
@@ -431,11 +429,7 @@ def path_column_hints() -> dict[str, dict[str, str]]:
 
     Kept apart from "tables" because those column lists must match the views' real columns.
     """
-    try:
-        with open(SCHEMAFILE, "r") as f:
-            section = json.load(f).get("path_columns", {})
-    except (OSError, ValueError) as e:
-        raise GufiError(f"Could not load schema file {SCHEMAFILE}: {e}") from e
+    section = _schema_file().get("path_columns", {})
     return {table.lower(): {col.lower(): hint for col, hint in cols.items()} for table, cols in section.items()}
 
 
@@ -451,11 +445,7 @@ BLOCKED_FUNCTIONS = frozenset({"strop", "intop", "blobop"})
 @lru_cache(maxsize=1)
 def function_catalog() -> dict[str, dict[str, Any]]:
     """{function: entry} from SCHEMAFILE's functions section."""
-    try:
-        with open(SCHEMAFILE, "r") as f:
-            section = json.load(f).get("functions", {})
-    except (OSError, ValueError) as e:
-        raise GufiError(f"Could not load schema file {SCHEMAFILE}: {e}") from e
+    section = _schema_file().get("functions", {})
     return {name.lower(): entry for name, entry in section.items() if name.lower() not in BLOCKED_FUNCTIONS}
 
 
@@ -624,31 +614,8 @@ TABLE_PATH_HINT = f"Path columns exist only in {PATH_TABLES_TEXT}"
 CARRY_PATH_HINT = (f"Path columns come from {PATH_TABLES_TEXT} in per_directory_sql; select them there and declare them "
                    "as TEXT in per_directory_shape (and partial_shape) to use them in later stages")
 USE_PATH_COLUMNS = f"Use the path columns instead: {PATH_TABLES_TEXT}"
-RPATH_CARRY_HINT = (f"There are no path columns. {RPATH_USAGE}, then declare the result as TEXT in "
-                    "per_directory_shape (and partial_shape) to use it in later stages")
-
-
-def table_path_hint() -> str:
-    return RPATH_CARRY_HINT if CONFIG.path == "rpath" else TABLE_PATH_HINT
-
-
-def carry_path_hint() -> str:
-    return RPATH_CARRY_HINT if CONFIG.path == "rpath" else CARRY_PATH_HINT
-
-
-def _reject_path_internals(tree: exp.Expression, context: str, per_directory: bool = False) -> None:
-    """sname/sroll are not paths and GUFI's path functions return index-internal forms; both are hidden.
-
-    In rpath mode they are the agent's way to build paths, but only per-directory SQL runs inside a
-    directory, so path functions are still rejected in partial_sql and final_sql.
-    """
-    if CONFIG.path == "rpath":
-        if not per_directory:
-            for call in tree.find_all(exp.Anonymous):
-                if call.name.lower() in PATH_FUNCTIONS:
-                    raise GufiError(f"{context}: {call.name.lower()}() only works in per_directory_sql. "
-                                    f"{RPATH_CARRY_HINT}")
-        return
+def _reject_path_internals(tree: exp.Expression, context: str) -> None:
+    """sname/sroll are not paths and GUFI's path functions return index-internal forms; both are hidden."""
     for column in tree.find_all(exp.Column):
         if column.name.lower() in HIDDEN_COLUMNS:
             raise GufiError(f"{context}: {column.name} is internal rollup bookkeeping, not a path, and is not "
@@ -904,79 +871,66 @@ def _phase_for_table(table: str) -> str:
 # Aggregate query model
 #
 
-def query_descriptions(cfg) -> dict[str, str]:
-    """Field descriptions of GufiAggregateQuery for an ablation config.
+# Field descriptions of GufiAggregateQuery, shown to the agent in the tool's input schema.
+_TOP_N_EXAMPLE = "SELECT path, mtime FROM vrpentries ORDER BY mtime DESC LIMIT 5"
+DESCRIPTIONS = {
+    "index": (
+        "Name of the index to query, exactly as listed by the gufi_indexes tool. "
+        "per_directory_sql that reads treesummary tables requires an index whose gufi_indexes entry has treesummary true."
+    ),
+    "per_directory_sql": (
+        "Per-directory stage: one to three SELECT statements that GUFI runs in parallel threads, once per directory; "
+        "each result row is inserted into that thread's per_directory table. Each statement reads exactly one "
+        "table, which decides its phase: treesummary/vtsummary* (once per tree), summary/vsummary*/vrsummary* "
+        "(once per directory), or entries/pentries/vrpentries (the directory's files). At most one statement per "
+        "phase. Each must return exactly the columns of per_directory_shape, in order. ORDER BY, LIMIT and OFFSET "
+        "would apply per directory only and are rejected, except a top-N prefilter: a statement without aggregates "
+        "may end with ORDER BY <selected columns> LIMIT n when final_sql repeats that ORDER BY with LIMIT at most "
+        f"n and partial_sql passes rows through (e.g. {_TOP_N_EXAMPLE} "
+        "for the 5 most recently modified entries). "
+        f"Full paths are the path columns of {PATH_TABLES_TEXT}; this is the only stage that can read them. "
+        "Call gufi_schemas with 'all' for table names and with a table name for its column names before writing it. "
+        "Example: SELECT gid, size FROM vrpentries WHERE type = 'l'"
+    ),
+    "per_directory_shape": (
+        "Columns of the per_directory table that per_directory_sql rows are inserted into, as comma-separated 'name TYPE' "
+        "pairs (TYPE: INT64, INTEGER, INT, BIGINT, REAL, FLOAT, DOUBLE, NUMERIC, TEXT, BLOB). "
+        "Example: 'gid INT64, size INT64'"
+    ),
+    "partial_sql": (
+        "Partial stage: SELECT run against each thread's per_directory table; its rows are inserted into the shared "
+        "partial table. Must read only from per_directory and return exactly the columns of partial_shape, in order. "
+        "It runs once per thread, so the partial table holds one partial result per thread. ORDER BY, LIMIT "
+        "and OFFSET belong in final_sql and are rejected here, except the same top-N prefilter allowed in "
+        "per_directory_sql. After a per_directory_sql prefilter this stage must pass rows through: no WHERE, "
+        "GROUP BY, DISTINCT or aggregates, and the sort columns selected unchanged. "
+        "Example: SELECT gid, COUNT(*), SUM(size) FROM per_directory GROUP BY gid"
+    ),
+    "partial_shape": (
+        "Columns of the partial table, as comma-separated 'name TYPE' pairs. "
+        "Example: 'gid INT64, links INT64, bytes INT64'"
+    ),
+    "final_sql": (
+        "SELECT run once against the partial table to produce the answer. Must read only from partial. "
+        "Combine the per-thread partial results here (SUM of counts and sums, MAX of maxima), and put global "
+        "ORDER BY and LIMIT here. After a top-N prefilter this must repeat its ORDER BY with LIMIT (plus OFFSET) at "
+        "most its n, without WHERE, GROUP BY, DISTINCT or aggregates. "
+        "Example: SELECT gid, SUM(links) AS links, SUM(bytes) AS bytes FROM partial GROUP BY gid ORDER BY links DESC"
+    ),
+}
 
-    They only name tools and path forms that exist under cfg, so a disabled part does not
-    leak back in through the tool's input schema.
-    """
-    if cfg.path == "rpath":
-        paths = f"{RPATH_USAGE}; this is the only stage that can build them. "
-        top_n_example = "SELECT rpath(sname, sroll, name), mtime FROM vrpentries ORDER BY mtime DESC LIMIT 5"
-    else:
-        paths = f"Full paths are the path columns of {PATH_TABLES_TEXT}; this is the only stage that can read them. "
-        top_n_example = "SELECT path, mtime FROM vrpentries ORDER BY mtime DESC LIMIT 5"
-    discovery = ("Call gufi_schemas with 'all' for table names and with a table name for its column names before "
-                 "writing it. ") if cfg.schema != "none" else ""
-    return {
-        "index": (
-            "Name of the index to query, exactly as listed by the gufi_indexes tool. "
-            "per_directory_sql that reads treesummary tables requires an index whose gufi_indexes entry has treesummary true."
-        ),
-        "per_directory_sql": (
-            "Per-directory stage: one to three SELECT statements that GUFI runs in parallel threads, once per directory; "
-            "each result row is inserted into that thread's per_directory table. Each statement reads exactly one "
-            "table, which decides its phase: treesummary/vtsummary* (once per tree), summary/vsummary*/vrsummary* "
-            "(once per directory), or entries/pentries/vrpentries (the directory's files). At most one statement per "
-            "phase. Each must return exactly the columns of per_directory_shape, in order. ORDER BY, LIMIT and OFFSET "
-            "would apply per directory only and are rejected, except a top-N prefilter: a statement without aggregates "
-            "may end with ORDER BY <selected columns> LIMIT n when final_sql repeats that ORDER BY with LIMIT at most "
-            f"n and partial_sql passes rows through (e.g. {top_n_example} "
-            "for the 5 most recently modified entries). "
-            f"{paths}{discovery}"
-            "Example: SELECT gid, size FROM vrpentries WHERE type = 'l'"
-        ),
-        "per_directory_shape": (
-            "Columns of the per_directory table that per_directory_sql rows are inserted into, as comma-separated 'name TYPE' "
-            "pairs (TYPE: INT64, INTEGER, INT, BIGINT, REAL, FLOAT, DOUBLE, NUMERIC, TEXT, BLOB). "
-            "Example: 'gid INT64, size INT64'"
-        ),
-        "partial_sql": (
-            "Partial stage: SELECT run against each thread's per_directory table; its rows are inserted into the shared "
-            "partial table. Must read only from per_directory and return exactly the columns of partial_shape, in order. "
-            "It runs once per thread, so the partial table holds one partial result per thread. ORDER BY, LIMIT "
-            "and OFFSET belong in final_sql and are rejected here, except the same top-N prefilter allowed in "
-            "per_directory_sql. After a per_directory_sql prefilter this stage must pass rows through: no WHERE, "
-            "GROUP BY, DISTINCT or aggregates, and the sort columns selected unchanged. "
-            "Example: SELECT gid, COUNT(*), SUM(size) FROM per_directory GROUP BY gid"
-        ),
-        "partial_shape": (
-            "Columns of the partial table, as comma-separated 'name TYPE' pairs. "
-            "Example: 'gid INT64, links INT64, bytes INT64'"
-        ),
-        "final_sql": (
-            "SELECT run once against the partial table to produce the answer. Must read only from partial. "
-            "Combine the per-thread partial results here (SUM of counts and sums, MAX of maxima), and put global "
-            "ORDER BY and LIMIT here. After a top-N prefilter this must repeat its ORDER BY with LIMIT (plus OFFSET) at "
-            "most its n, without WHERE, GROUP BY, DISTINCT or aggregates. "
-            "Example: SELECT gid, SUM(links) AS links, SUM(bytes) AS bytes FROM partial GROUP BY gid ORDER BY links DESC"
-        ),
-    }
-
-
-_FULL_DESCRIPTIONS = query_descriptions(FULL)
 
 class GufiAggregateQuery(BaseModel):
     """An index-wide GUFI aggregate pipeline (gufi_query -I, -T/-S/-E, -K, -J, -G)."""
 
     model_config = ConfigDict(extra="forbid")
 
-    index: str = Field(description=_FULL_DESCRIPTIONS["index"])
-    per_directory_sql: list[str] = Field(min_length=1, max_length=3, description=_FULL_DESCRIPTIONS["per_directory_sql"])
-    per_directory_shape: str = Field(description=_FULL_DESCRIPTIONS["per_directory_shape"])
-    partial_sql: str = Field(description=_FULL_DESCRIPTIONS["partial_sql"])
-    partial_shape: str = Field(description=_FULL_DESCRIPTIONS["partial_shape"])
-    final_sql: str = Field(description=_FULL_DESCRIPTIONS["final_sql"])
+    index: str = Field(description=DESCRIPTIONS["index"])
+    per_directory_sql: list[str] = Field(min_length=1, max_length=3, description=DESCRIPTIONS["per_directory_sql"])
+    per_directory_shape: str = Field(description=DESCRIPTIONS["per_directory_shape"])
+    partial_sql: str = Field(description=DESCRIPTIONS["partial_sql"])
+    partial_shape: str = Field(description=DESCRIPTIONS["partial_shape"])
+    final_sql: str = Field(description=DESCRIPTIONS["final_sql"])
     _phases: dict[str, str] = PrivateAttr(default_factory=dict)
 
     @field_validator("index")
@@ -991,7 +945,7 @@ class GufiAggregateQuery(BaseModel):
     def shape_valid(cls, shape: str, info) -> str:
         with _as_value_error():
             columns = parse_shape(shape, info.field_name)
-            hidden = sorted(HIDDEN_COLUMNS & set(columns)) if CONFIG.path == "server" else []
+            hidden = sorted(HIDDEN_COLUMNS & set(columns))
             if hidden:
                 raise GufiError(f"{info.field_name}: {', '.join(hidden)} is internal rollup bookkeeping, not a path. "
                                 f"Carry a path column as TEXT instead ({PATH_TABLES_TEXT})")
@@ -1008,7 +962,7 @@ class GufiAggregateQuery(BaseModel):
                 tree = parse_select(sql, context)
                 _reject_unsafe_characters(sql, context)
                 _reject_ordering(tree, context)
-                _reject_path_internals(tree, context, per_directory=True)
+                _reject_path_internals(tree, context)
                 _reject_blocked_functions(tree, context)
                 cleaned.append(sql)
         return cleaned
@@ -1046,7 +1000,7 @@ class GufiAggregateQuery(BaseModel):
                         f"{context}: more than one per_directory_sql statement reads a {phase}-phase table; "
                         "combine them into one statement"
                     )
-                _check_columns(tree, schema_columns(table), table, context, table_path_hint())
+                _check_columns(tree, schema_columns(table), table, context, TABLE_PATH_HINT)
                 _check_projection_width(tree, len(per_directory_cols), "per_directory_shape", context)
                 if phase == "T" and not has_treesummary(self.index):
                     raise GufiError(f"{context}: index {self.index!r} has no treesummary table; use summary or entries tables")
@@ -1055,13 +1009,13 @@ class GufiAggregateQuery(BaseModel):
             gather = parse_select(self.partial_sql, "partial_sql")
             if select_tables(gather, "partial_sql") != [PER_DIRECTORY_TABLE]:
                 raise GufiError("partial_sql must read only from the per_directory table")
-            _check_columns(gather, set(per_directory_cols), "per_directory (per_directory_shape)", "partial_sql", carry_path_hint())
+            _check_columns(gather, set(per_directory_cols), "per_directory (per_directory_shape)", "partial_sql", CARRY_PATH_HINT)
             _check_projection_width(gather, len(partial_cols), "partial_shape", "partial_sql")
 
             final = parse_select(self.final_sql, "final_sql")
             if select_tables(final, "final_sql") != [PARTIAL_TABLE]:
                 raise GufiError("final_sql must read only from the partial table")
-            _check_columns(final, set(partial_cols), "partial (partial_shape)", "final_sql", carry_path_hint())
+            _check_columns(final, set(partial_cols), "partial (partial_shape)", "final_sql", CARRY_PATH_HINT)
             _check_top_n(per_directory, list(per_directory_cols), gather, list(partial_cols), final)
 
         self._phases = phases
@@ -1077,14 +1031,11 @@ class GufiAggregateQuery(BaseModel):
         """
         root = str(resolve_index(self.index))
         source_prefix = _source_prefix(self.index) if GUFI_SOURCE_ROOT is not None else None
-        if CONFIG.path == "rpath":
-            phases = dict(self._phases)
-        else:
-            phases = {
-                phase: expand_path_columns(sql, f"per_directory {phase}",
-                                           lambda table, column: per_directory_path_sql(table, column, self.index, root))
-                for phase, sql in self._phases.items()
-            }
+        phases = {
+            phase: expand_path_columns(sql, f"per_directory {phase}",
+                                       lambda table, column: per_directory_path_sql(table, column, self.index, root))
+            for phase, sql in self._phases.items()
+        }
         return pipeline_statement(gufi_vt_options(root, source_prefix=source_prefix), phases,
                                   self.per_directory_shape, self.partial_sql, self.partial_shape)
 
@@ -1274,16 +1225,3 @@ def run_gufi_vt(create: str, select: str, what: str = "query") -> GufiQueryResul
 
 def run_aggregate(query: GufiAggregateQuery) -> GufiQueryResult:
     return run_gufi_vt(query.build_query_string(), query.final_query_string(), "aggregate pipeline")
-
-
-@lru_cache(maxsize=None)
-def query_model(cfg) -> type[GufiAggregateQuery]:
-    """GufiAggregateQuery with field descriptions for cfg; validation and execution are inherited unchanged."""
-    descriptions = query_descriptions(cfg)
-    if descriptions == _FULL_DESCRIPTIONS:
-        return GufiAggregateQuery
-    fields: dict[str, Any] = {}
-    for name, info in GufiAggregateQuery.model_fields.items():
-        extra = {"min_length": 1, "max_length": 3} if name == "per_directory_sql" else {}
-        fields[name] = (info.annotation, Field(description=descriptions[name], **extra))
-    return create_model("GufiAggregateQuery", __base__=GufiAggregateQuery, __doc__=GufiAggregateQuery.__doc__, **fields)

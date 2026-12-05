@@ -59,19 +59,19 @@
 # IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY
 # OF SUCH DAMAGE.
 
-"""Demo client: start the GUFI MCP server twice over stdio, once running gufi_query on this
-host and once on a remote host through gufi_vt + ssh, and use the same resources and
-aggregate queries with each.
 
-    uv run python3 gufi_mcp_client.py [--index vault] [--remote-args 127.0.0.1]
 
-The remote run defaults to ssh 127.0.0.1, which needs key-based ssh to this host and
-gufi_query on the PATH of a non-interactive login.
+"""Demo client: start the GUFI MCP server over stdio and use its tools the way an agent would.
+
+    uv run python3 gufi_mcp_client.py [--index vault] [--remote-cmd ssh --remote-args user@host]
+
+With --remote-cmd, the server runs gufi_query on that host through gufi_vt
+(GUFI_REMOTE_CMD/GUFI_REMOTE_ARGS); ssh needs key-based logins and gufi_query on the
+PATH of a non-interactive login.
 """
 
 import argparse
 import asyncio
-import json
 import os
 import sys
 from pathlib import Path
@@ -79,7 +79,7 @@ from typing import Any, Optional
 
 from dotenv import load_dotenv
 from mcp import Client
-from mcp.client.stdio import StdioServerParameters
+from mcp.client.stdio import StdioServerParameters, stdio_client
 
 HERE = Path(__file__).resolve().parent
 SERVER = HERE / "gufi_mcp_server.py"
@@ -115,13 +115,8 @@ def section(title: str) -> None:
     print(f"\n--- {title}")
 
 
-async def read_json(client: Client, uri: str) -> Any:
-    result = await client.read_resource(uri)
-    return json.loads(result.contents[0].text)
-
-
-async def call(client: Client, tool: str, arguments: dict[str, Any]) -> Any:
-    result = await client.call_tool(tool, arguments)
+async def call(client: Client, tool: str, arguments: Optional[dict[str, Any]] = None) -> Any:
+    result = await client.call_tool(tool, arguments or {})
     text = "\n".join(getattr(item, "text", "") or "" for item in result.content)
     if result.is_error:
         raise RuntimeError(f"{tool} failed: {text}")
@@ -131,7 +126,7 @@ async def call(client: Client, tool: str, arguments: dict[str, Any]) -> Any:
     return structured.get("result", structured) if set(structured) == {"result"} else structured
 
 
-async def run(label: str, index: str, remote_cmd: Optional[str], remote_args: str, index_root: Optional[str]) -> list:
+async def run(index: str, remote_cmd: Optional[str], remote_args: str, index_root: Optional[str]) -> None:
     env = {**os.environ, "MCPTRANSPORT": "stdio"}
     env.pop("GUFI_REMOTE_CMD", None)
     env.pop("GUFI_REMOTE_ARGS", None)
@@ -141,38 +136,34 @@ async def run(label: str, index: str, remote_cmd: Optional[str], remote_args: st
         env["GUFI_INDEX_ROOT"] = index_root
     params = StdioServerParameters(command=sys.executable, args=[str(SERVER)], env=env, cwd=str(HERE))
 
-    print(f"\n===== {label}: gufi_query runs "
-          f"{f'through {remote_cmd} {remote_args}' if remote_cmd else 'on this host'}")
-    async with Client(params, read_timeout_seconds=600) as client:
-        section("resources")
-        resources = (await client.list_resources()).resources
-        templates = (await client.list_resource_templates()).resource_templates
-        for uri in [str(r.uri) for r in resources] + [t.uri_template for t in templates]:
-            print(uri)
+    print(f"gufi_query runs {f'through {remote_cmd} {remote_args}' if remote_cmd else 'on this host'}")
+    async with Client(stdio_client(params), read_timeout_seconds=600) as client:
+        section("tools")
+        print(", ".join(tool.name for tool in (await client.list_tools()).tools))
 
-        section("gufi_query")
-
-        section("gufi://indexes")
-        indexes = await read_json(client, "gufi://indexes")
+        section("gufi_indexes")
+        indexes = await call(client, "gufi_indexes")
         for entry in indexes:
             print(f"{entry['index']:20} treesummary={entry['treesummary']}")
         if index not in {entry["index"] for entry in indexes}:
             raise SystemExit(f"index {index!r} is not listed; pass --index with one of the names above")
 
-        section("gufi://schemas/all")
-        objects = await read_json(client, "gufi://schemas/all")
+        section("gufi_schemas all")
+        objects = await call(client, "gufi_schemas", {"schema": "all"})
         print(", ".join(f"{name} ({kind})" for name, kind in objects.items()))
 
-        section("gufi://schemas/vrpentries")
-        columns = await read_json(client, "gufi://schemas/vrpentries")
+        section("gufi_schemas vrpentries")
+        columns = await call(client, "gufi_schemas", {"schema": "vrpentries"})
         print(f"{len(columns)} columns: {', '.join(columns)}")
         for column in ("path", "size"):
             print(f"{column}: {columns[column]['type']}, {columns[column]['hint']}")
 
-        section("gufi://functions")
-        print(", ".join(await read_json(client, "gufi://functions")))
+        section("gufi_functions")
+        print(", ".join(await call(client, "gufi_functions")))
 
-        results = []
+        section("gufi_function bytecat")
+        print(await call(client, "gufi_function", {"name": "bytecat"}))
+
         for title, query in (("total size of files", total_size_query(index)),
                              ("largest files", largest_files_query(index))):
             section(f"aggregate_sql_query: {title} in {index}")
@@ -180,26 +171,16 @@ async def run(label: str, index: str, remote_cmd: Optional[str], remote_args: st
             print(result["columns"])
             for row in result["rows"]:
                 print(row)
-            results.append(result["rows"])
-        return results
 
 
 async def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--index", default=os.getenv("DEFAULT_INDEX") or "vault", help="index to query")
-    parser.add_argument("--remote-cmd", default="ssh", help="command that reaches the GUFI host (default: ssh)")
-    parser.add_argument("--remote-args", default="127.0.0.1",
-                        help="arguments for --remote-cmd, shell-quoted (default: 127.0.0.1)")
+    parser.add_argument("--remote-cmd", help="command that reaches the GUFI host, e.g. ssh (default: run locally)")
+    parser.add_argument("--remote-args", default="", help="arguments for --remote-cmd, shell-quoted, e.g. user@host")
     parser.add_argument("--remote-index-root", help="GUFI_INDEX_ROOT on the GUFI host (default: GUFI_INDEX_ROOT)")
-    parser.add_argument("--skip-remote", action="store_true", help="only run the local server")
     args = parser.parse_args()
-
-    local = await run("local", args.index, None, "", None)
-    if args.skip_remote:
-        return
-    remote = await run("remote", args.index, args.remote_cmd, args.remote_args, args.remote_index_root)
-    print("\n===== local and remote aggregate results "
-          f"{'match' if local == remote else 'DIFFER (expected only if the hosts hold different indexes)'}")
+    await run(args.index, args.remote_cmd, args.remote_args, args.remote_index_root)
 
 
 if __name__ == "__main__":
